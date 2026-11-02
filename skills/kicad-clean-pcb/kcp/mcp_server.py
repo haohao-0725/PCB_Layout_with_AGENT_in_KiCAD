@@ -10,6 +10,7 @@ extra packages. Board arguments take a .kicad_pcb path, or "live" for the board 
 """
 from __future__ import annotations
 
+import io
 import json
 import sys
 import typing
@@ -302,22 +303,46 @@ def handle(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
 
+def _utf8(stream, errors: str, made: List[io.TextIOWrapper]):
+    """`stream` as UTF-8 text with "\\n" line ends. MCP stdio is UTF-8 JSON, one message per line,
+    but Python on Windows opens pipes in the ANSI code page (cp950, cp1252, ...): a board path in a
+    Chinese folder arrived garbled and the server stopped. sys.stdin/sys.stdout are switched to
+    UTF-8; a byte stream gets a UTF-8 wrapper (listed in `made`); io.StringIO is used as it is."""
+    if hasattr(stream, "reconfigure"):
+        stream.reconfigure(encoding="utf-8", errors=errors, newline="\n")
+        return stream
+    if isinstance(stream, io.TextIOBase):
+        return stream
+    wrapper = io.TextIOWrapper(stream, encoding="utf-8", errors=errors, newline="\n", write_through=True)
+    made.append(wrapper)
+    return wrapper
+
+
 def serve_builtin(stdin=None, stdout=None) -> None:
-    stdin = stdin or sys.stdin
-    stdout = stdout or sys.stdout
-    for line in stdin:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            message = json.loads(line)
-        except ValueError:
-            response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
-        else:
-            response = handle(message)
-        if response is not None:
-            stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
-            stdout.flush()
+    """The built-in server: one JSON-RPC message per line on stdin, one reply per line on stdout,
+    both UTF-8. stdin and stdout may be text or byte streams (default: sys.stdin, sys.stdout)."""
+    made: List[io.TextIOWrapper] = []
+    # Invalid input bytes become U+FFFD, so the request still gets a reply. A lone surrogate in a
+    # reply (possible in Windows file names) is written as \udcxx, a valid escape in a JSON string.
+    stdin = _utf8(sys.stdin if stdin is None else stdin, "replace", made)
+    stdout = _utf8(sys.stdout if stdout is None else stdout, "backslashreplace", made)
+    try:
+        for line in stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                message = json.loads(line)
+            except ValueError:
+                response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
+            else:
+                response = handle(message)
+            if response is not None:
+                stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+                stdout.flush()
+    finally:
+        for wrapper in made:                     # leave the caller's byte streams open
+            wrapper.detach()
 
 
 def serve(prefer_sdk: bool = True) -> None:

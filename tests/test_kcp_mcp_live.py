@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -59,6 +61,59 @@ class McpTests(unittest.TestCase):
         self.assertIn("check_setup", [t["name"] for t in replies[2]["result"]["tools"]])
         self.assertEqual(replies[4]["error"]["code"], -32602)
         self.assertEqual(replies[5]["error"]["code"], -32601)
+
+    # A board in a folder with a non-ASCII name, sent the way an MCP client sends it: UTF-8 bytes.
+    # Before 0.4.2 the server read stdin in the Windows code page and stopped on such a path.
+
+    def _non_ascii_board(self) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name) / "92_焊接用風扇（強悍新版）"
+        folder.mkdir()
+        for suffix in (".kicad_pcb", ".kicad_pro"):
+            shutil.copy(DEMO.with_suffix(suffix), folder)
+        return folder / DEMO.name
+
+    @staticmethod
+    def _requests(board: Path) -> bytes:
+        messages = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+             "params": {"name": "inspect_board", "arguments": {"board": str(board)}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "ping"},
+        ]
+        lines = "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in messages).encode("utf-8")
+        return lines + b'{"jsonrpc": "2.0", "id": 4, "method": "ping", "params": {"x": "\xff"}}\n'  # not UTF-8
+
+    def _check_replies(self, raw: bytes, board: Path) -> None:
+        self.assertNotIn(b"\r\n", raw)
+        replies = {r["id"]: r for r in (json.loads(line.decode("utf-8")) for line in raw.splitlines())}
+        self.assertEqual(set(replies), {1, 2, 3, 4})                # still serving after the call
+        data = replies[2]["result"]["structuredContent"]
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["result"]["file"], str(board))        # the path came through both ways
+
+    def test_builtin_server_non_ascii_path_as_bytes(self):
+        board = self._non_ascii_board()
+        stdout = io.BytesIO()
+        mcp_server.serve_builtin(io.BytesIO(self._requests(board)), stdout)
+        self._check_replies(stdout.getvalue(), board)
+
+    def test_builtin_server_non_ascii_path_on_a_windows_code_page(self):
+        # sys.stdin and sys.stdout as Python opens pipes on Windows with a Traditional Chinese locale.
+        board = self._non_ascii_board()
+        out = io.BytesIO()
+        real = sys.stdin, sys.stdout
+        sys.stdin = io.TextIOWrapper(io.BytesIO(self._requests(board)), encoding="cp950", errors="surrogateescape")
+        sys.stdout = io.TextIOWrapper(out, encoding="cp950")
+        try:
+            mcp_server.serve_builtin()
+            raw = out.getvalue()
+        finally:
+            sys.stdin, sys.stdout = real
+        self._check_replies(raw, board)
 
     def test_cli_run_is_quiet_and_thread_safe(self):
         results = {}

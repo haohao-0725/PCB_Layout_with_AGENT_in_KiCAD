@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2 (prepared 2026-11-02, not yet tagged)
+
+- MCP server without the `mcp` package (the built-in stdio server): tool arguments with non-ASCII
+  text, such as a board in a folder with a Chinese name, work on Windows. The server read stdin in
+  the Windows code page (cp950, cp1252, ...) instead of UTF-8, so the path arrived garbled and the
+  server stopped while writing its reply; the client saw "Connection closed". stdin and stdout are
+  now UTF-8 with bare `\n` line ends, and invalid input bytes no longer stop the server. The CLI
+  and the server on the official `mcp` SDK were not affected.
+
 ## 0.4.1 (prepared 2026-11-01, not yet tagged)
 
 - `kcp doctor` finds the `claude` command for plugin updates: on PATH, or else the copy the Claude
