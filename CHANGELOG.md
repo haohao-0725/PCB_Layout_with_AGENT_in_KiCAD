@@ -4,8 +4,10 @@
 
 - MCP server without the `mcp` package (the built-in stdio server): tool arguments with non-ASCII
   text, such as a board in a folder with a Chinese name, work on Windows. The server read stdin in
-  the Windows code page (cp950, cp1252, ...) instead of UTF-8, so the path arrived garbled and the
-  server stopped while writing its reply; the client saw "Connection closed". stdin and stdout are
+  the Windows code page (cp950, cp1252, ...) instead of UTF-8, so the path arrived garbled. Then
+  either the server stopped while writing its reply (the client saw "Connection closed"), or the
+  request no longer parsed and the reply was a parse error without the request's id, so the
+  client waited for an answer that never came (seen with `測試_風扇板`). stdin and stdout are
   now UTF-8 with bare `\n` line ends, and invalid input bytes no longer stop the server. The CLI
   and the server on the official `mcp` SDK were not affected.
 
